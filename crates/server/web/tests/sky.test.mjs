@@ -19,9 +19,13 @@ const VARS = { bg: '#1a101a', fg: '#f7eaf0', muted: '#b9a3b0', petal: '#f4a1b5',
 const themed = (name, more = {}) => ({ name, light: false, vars: VARS, scene: { name, sky: ['#281622', '#100b12'], speed: 1, veil: 0.34, ...more } });
 const COLORS = { name: 'Nord', light: false, vars: VARS };
 
+// A theme of the person's own with a picture, and that picture once downloaded.
+const pictured = (more = {}) => ({ ...COLORS, picture: { version: '00000000deadbeef', position: [0.75, 0.5], veil: 0.3, ...more } });
+const WIDE = { naturalWidth: 2000, naturalHeight: 1000 };
+
 // A page whose canvas counts what is painted and whose frames run by hand.
-function page(t, theme, { reduced = false, visibilityState = 'visible', load = async () => scenes, ctx: drawn } = {}) {
-  const env = { painted: 0, lit: 0, frames: new Map(), loads: 0 };
+function page(t, theme, { reduced = false, visibilityState = 'visible', load = async () => scenes, picture = async () => WIDE, ctx: drawn } = {}) {
+  const env = { painted: 0, lit: 0, frames: new Map(), loads: 0, asked: [], drawn: [] };
   let id = 0;
   let now = 0;
   const on = {};
@@ -31,6 +35,7 @@ function page(t, theme, { reduced = false, visibilityState = 'visible', load = a
   const ctx = drawn ?? new Proxy({}, {
     get: (_, key) => (...args) => {
       if (key === 'clearRect') env.painted += 1;
+      if (key === 'drawImage') env.drawn.push(args);
       return String(key).startsWith('create') ? { addColorStop() {} } : args;
     },
     set: () => true,
@@ -54,7 +59,7 @@ function page(t, theme, { reduced = false, visibilityState = 'visible', load = a
   });
   t.after(() => { for (const name of ['document', 'devicePixelRatio', 'matchMedia', 'addEventListener', 'requestAnimationFrame', 'cancelAnimationFrame']) delete globalThis[name]; });
   const look = { worn: () => theme, changed: null };
-  drawSky(look, (failed) => { env.loads += 1; return load(failed); });
+  drawSky(look, (failed) => { env.loads += 1; return load(failed); }, (version) => { env.asked.push(version); return picture(version); });
   return Object.assign(env, {
     canvas, classes, look, still, meta,
     fire(name) { for (const fn of on[name] || []) fn(); },
@@ -299,4 +304,47 @@ test('the scene is behind the page, out of the way of touch and of assistive tec
   // Offline like the rest of the shell.
   const shell = /const SHELL = \[(.*)\]/.exec(read('../sw.js'))[1];
   for (const file of ['sky.js', 'scenes.js']) assert.ok(shell.includes(`'${file}'`), file);
+});
+
+test('a picture is drawn once, still, covering the page from where the theme anchors it', async (t) => {
+  const env = page(t, pictured());
+  await settle();
+  env.run(500);
+  assert.deepEqual([env.asked, env.loads], [['00000000deadbeef'], 0], 'no scene is downloaded for it');
+  assert.deepEqual([env.painted, env.frames.size, env.canvas.hidden, [...env.classes]], [1, 0, false, ['sky']]);
+  // 2000x1000 over 412x900: 1800 wide, 1388 of it out of the page, three quarters of them on the left.
+  assert.deepEqual(env.drawn, [[WIDE, -1041, 0, 1800, 900]]);
+  assert.equal(env.canvas.style.opacity.toFixed(2), '0.70');
+  Object.assign(env.canvas, { clientWidth: 900, clientHeight: 412 });
+  env.fire('resize');
+  assert.deepEqual(env.drawn[1], [WIDE, 0, -19, 900, 450], 'again for a new size');
+});
+
+test('a bright picture shows less, so text can be read over it', async (t) => {
+  const env = page(t, COLORS);
+  env.lit = 230;
+  env.look.changed(pictured());
+  await settle();
+  assert.ok(env.canvas.style.opacity < 0.4, `${env.canvas.style.opacity}`);
+});
+
+test('a picture that can’t be downloaded leaves the colors, and is asked for again back in front', async (t) => {
+  let fails = true;
+  const env = page(t, pictured(), { picture: async () => { if (fails) throw new Error('offline'); return WIDE; } });
+  await settle();
+  assert.deepEqual([env.canvas.hidden, env.drawn.length, env.meta.content], [true, 0, VARS.bg]);
+  fails = false;
+  env.show('hidden');
+  env.show('visible');
+  await settle();
+  assert.deepEqual([env.canvas.hidden, env.drawn.length], [false, 1]);
+});
+
+test('a picture that arrives after another theme was chosen is not shown', async (t) => {
+  let arrive;
+  const env = page(t, pictured(), { picture: () => new Promise((done) => { arrive = done; }) });
+  env.look.changed(COLORS);
+  arrive(WIDE);
+  await settle();
+  assert.deepEqual([env.canvas.hidden, env.drawn.length], [true, 0]);
 });

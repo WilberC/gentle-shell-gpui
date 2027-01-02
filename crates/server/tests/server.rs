@@ -10957,6 +10957,56 @@ exec sh -c "$last"
         (&json!("Nord"), &json!(true), &nord["vars"])
     );
 
+    // A theme of the person's own with a picture beside it: the host's own
+    // page shows it, and another machine's stays its colors.
+    let art = "RIFF0000WEBPVP8X0000\0\0\0\0\x07\0\0\x07\0\0"; // 8x8
+    let mine = |machine: &Scratch| {
+        choose(machine, "Mine");
+        let themes = machine.0.join("app-data/themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        let theme = json!({"name": "Mine", "bg": "#102030", "text": "#ddeeff",
+            "background": {"image": "art.webp", "position": [0.75, 0.5], "veil": 0.3}});
+        std::fs::write(themes.join("mine.json"), theme.to_string()).unwrap();
+        std::fs::write(themes.join("art.webp"), art).unwrap();
+    };
+    let picture = |login: Option<&str>, method: &str| {
+        let login = login
+            .map(|login| format!("Tailscale-User-Login: {login}\r\n"))
+            .unwrap_or_default();
+        raw(
+            phone.0,
+            &format!(
+                "{method} /{}/api/theme/image HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{login}\
+                 Content-Type: application/json\r\nContent-Length: 0\r\n\r\n",
+                phone.1, phone.0
+            ),
+        )
+    };
+    assert!(picture(owner, "GET").starts_with("HTTP/1.1 404 "));
+    mine(&app);
+    mine(&scratch);
+    let shown = get("/api/theme").1["picture"].clone();
+    assert_eq!(
+        (&shown["position"], &shown["veil"]),
+        (&json!([0.75, 0.5]), &json!(0.3))
+    );
+    assert_eq!(shown["version"].as_str().unwrap().len(), 16, "{shown}");
+    let sent = picture(owner, "GET");
+    assert!(sent.starts_with("HTTP/1.1 200 "), "{sent}");
+    assert!(sent.contains("Content-Type: image/webp\r\n"), "{sent}");
+    assert!(sent.ends_with(&format!("\r\n\r\n{art}")), "{sent}");
+    assert!(
+        sent.contains("X-Content-Type-Options: nosniff\r\n"),
+        "{sent}"
+    );
+    let theirs = of("app").1;
+    assert_eq!(theirs["name"], "Mine");
+    assert_eq!(theirs.get("picture"), None, "{theirs}");
+    for login in [None, Some("other@example.com")] {
+        assert!(picture(login, "GET").starts_with("HTTP/1.1 403 "));
+    }
+    assert!(picture(owner, "POST").starts_with("HTTP/1.1 405 "));
+
     let other = Some("other@example.com");
     for target in [
         "/api/machine-themes",

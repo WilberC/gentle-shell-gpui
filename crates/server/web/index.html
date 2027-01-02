@@ -44,6 +44,8 @@ var gentleTheme = (function () {
     var whole = { name: theme.name, light: theme.light, vars: vars };
     var scene = cleanScene(theme.scene);
     if (scene) whole.scene = scene;
+    var picture = cleanPicture(theme.picture);
+    if (picture) whole.picture = picture;
     return whole;
   }
   // What a theme says of the scene behind it (drawn by sky.js), or null.
@@ -54,6 +56,15 @@ var gentleTheme = (function () {
     if (!(typeof scene.speed === 'number' && scene.speed >= 0 && scene.speed <= 16)) return null;
     if (!(typeof scene.veil === 'number' && scene.veil >= 0 && scene.veil <= 1)) return null;
     return { name: scene.name, sky: scene.sky, speed: scene.speed, veil: scene.veil };
+  }
+  // What the host's theme says of the picture behind it (also drawn by
+  // sky.js, which asks the host for it), or null.
+  function cleanPicture(picture) {
+    function share(value) { return typeof value === 'number' && value >= 0 && value <= 1; }
+    if (!picture || typeof picture.version !== 'string' || !/^[0-9a-f]{16}$/.test(picture.version)) return null;
+    if (!Array.isArray(picture.position) || picture.position.length !== 2 || !picture.position.every(share)) return null;
+    if (!share(picture.veil)) return null;
+    return { version: picture.version, position: picture.position, veil: picture.veil };
   }
   function read(key) {
     try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; }

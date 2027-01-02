@@ -1,7 +1,8 @@
 // Draws the scene of the theme the page wears behind it, on #sky. The scenes
 // and what they draw with are the desktop app's own (scenes.js): each frame
 // they leave drawing commands, painted here as the app paints them
-// (crates/app/src/shared/backdrop/mod.rs, `paint_run`).
+// (crates/app/src/shared/backdrop/mod.rs, `paint_run`). A host's theme with a
+// picture instead shows it there, still.
 
 const FRAME = 1000 / 30;
 // A frame this early still counts as due: displays refresh a bit unevenly.
@@ -145,15 +146,30 @@ function opacity(canvas, sky, { bg, muted }, most) {
 // open: each new try asks for another, which the server and sw.js read alike.
 const download = (failed) => import(failed ? `./scenes.js?${failed}` : './scenes.js');
 
+// The picture behind the host's theme; `version` changes with it.
+async function fetchPicture(version) {
+  const image = new Image();
+  image.src = `api/theme/image?v=${version}`;
+  await image.decode();
+  return image;
+}
+
+// `image` over all of a `w` by `h` page, what doesn't fit left out around `position`.
+function cover(ctx, image, [x, y], w, h) {
+  const scale = Math.max(w / image.naturalWidth, h / image.naturalHeight);
+  const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+  ctx.drawImage(image, (w - width) * x, (h - height) * y, width, height);
+}
+
 // Keeps #sky drawing what the theme `look` (index.html's `gentleTheme`) wears.
-export function drawSky(look, load = download) {
+export function drawSky(look, load = download, picture = fetchPicture) {
   const canvas = document.getElementById('sky');
   const ctx = canvas.getContext('2d');
   const themeColor = document.querySelector('meta[name="theme-color"]');
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
-  let worn = ''; // the theme shown, as text; empty while its scene couldn't be downloaded
+  let worn = ''; // the theme shown, as text; empty while its scene or picture couldn't be downloaded
   let failed = 0; // downloads of the scenes that failed
-  let run = null; // its scene, once loaded: `{api, theme, time, bar}`
+  let run = null; // its scene, once loaded: `{api, theme, time, bar}`; `{image, theme, bar}` for a picture
   let due = 0; // the next frame asked of the browser
   let last = 0;
 
@@ -167,19 +183,21 @@ export function drawSky(look, load = download) {
   function draw() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
-    const wide = Math.max(w, WIDEST[run.theme.scene.name] ?? 0);
+    const wide = Math.max(w, WIDEST[run.theme.scene?.name] ?? 0);
     const ratio = Math.min(devicePixelRatio, MAX_RATIO);
     const width = Math.round(w * ratio), height = Math.round(h * ratio);
     try {
-      const count = run.api.frame(wide, h, run.time, CELL, null);
+      const count = run.api?.frame(wide, h, run.time, CELL, null);
       if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
       ctx.setTransform(ratio, 0, 0, ratio, (ratio * (w - wide)) / 2, 0);
       ctx.clearRect(0, 0, wide, h);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      paint(ctx, run.api.out(), count, run.api.points());
+      if (run.image) cover(ctx, run.image, run.theme.picture.position, w, h);
+      else paint(ctx, run.api.out(), count, run.api.points());
       if (!run.bar) {
-        const { scene: { sky, veil }, vars } = run.theme;
+        const { vars } = run.theme;
+        const { sky = [], veil } = run.theme.scene ?? run.theme.picture;
         const share = canvas.style.opacity = opacity(canvas, sky, vars, 1 - veil);
         // The system's bar goes on with the top of the sky as it shows.
         const [from, to] = [vars.bg, sky[0] ?? vars.bg].map(channels);
@@ -205,29 +223,31 @@ export function drawSky(look, load = download) {
   function wake() {
     cancelAnimationFrame(due);
     if (!run || document.visibilityState !== 'visible') return;
-    if (calm.matches || !run.theme.scene.speed) draw();
+    if (calm.matches || !run.theme.scene?.speed) draw();
     else due = requestAnimationFrame(tick);
   }
 
   async function show(theme) {
-    const next = JSON.stringify([theme?.scene, theme?.vars]);
+    const next = JSON.stringify([theme?.scene, theme?.picture, theme?.vars]);
     if (next === worn) {
       if (run?.bar) themeColor.setAttribute('content', run.bar); // set back with the colors
       return;
     }
     worn = next;
     stop();
-    if (!theme?.scene) return;
-    let scene;
+    if (!theme?.scene && !theme?.picture) return;
+    let scene, image;
     try {
-      ({ default: scene } = await load(failed));
+      if (theme.scene) ({ default: scene } = await load(failed));
+      else image = await picture(theme.picture.version);
     } catch {
       failed += 1;
       if (worn === next) worn = ''; // not downloaded: tried again when next shown
       return;
     }
     if (worn !== next) return; // another theme meanwhile
-    try {
+    if (image) run = { image, theme, bar: '' };
+    else try {
       const api = scene(theme.scene.name);
       if (!api) return;
       const { bg, fg, muted, petal, info, success, warning, error } = theme.vars;
@@ -236,7 +256,7 @@ export function drawSky(look, load = download) {
     } catch {
       return; // the colors stay
     }
-    const { sky } = theme.scene;
+    const { sky = [] } = theme.scene ?? {};
     canvas.style.background = sky.length > 1 ? `linear-gradient(${sky.join()})` : sky[0] ?? '';
     canvas.hidden = false;
     document.documentElement.classList.toggle('sky', true);

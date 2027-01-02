@@ -51,6 +51,7 @@ mod login;
 mod notify;
 mod pairing;
 mod paths;
+mod picture;
 mod push;
 mod role;
 mod rpc;

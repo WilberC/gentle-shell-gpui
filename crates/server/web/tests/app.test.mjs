@@ -8580,6 +8580,23 @@ test('a theme keeps its scene as plain data, and one that isn’t whole leaves i
   assert.deepEqual(followed.read('host'), worn);
 });
 
+const DRAGON = { version: '00000000deadbeef', position: [0.75, 0.5], veil: 0.3 };
+
+test('a theme keeps the picture behind it as plain data, and one that isn’t whole leaves its colors', async () => {
+  const worn = { ...palette('Mine', '#181616'), picture: DRAGON };
+  const env = themed({}, worn);
+  await settle();
+  assert.deepEqual(env.theme.worn(), worn);
+  assert.deepEqual(env.read('host'), worn, 'kept, so it shows on the next open');
+  assert.deepEqual(env.theme.clean({ ...worn, picture: { ...DRAGON, url: 'https://elsewhere/x.png' } }).picture, DRAGON);
+  for (const picture of ['x.png', {}, { ...DRAGON, version: '../theme' }, { ...DRAGON, version: 7 }, { ...DRAGON, position: [0.5] }, { ...DRAGON, position: [0.5, 2] },
+    { ...DRAGON, position: ['0', '0'] }, { ...DRAGON, veil: -1 }, { ...DRAGON, veil: null }]) {
+    const { picture: kept, ...rest } = env.theme.clean({ ...worn, picture });
+    assert.equal(kept, undefined, JSON.stringify(picture));
+    assert.equal(rest.vars.bg, '#181616');
+  }
+});
+
 const BEE = 'ssh://me@bee';
 const beeChoice = (theme) => ({ kind: 'machine', id: BEE, machine: 'bee', ...theme });
 const BEE_ROUTE = `api/theme?machine=${encodeURIComponent(BEE)}`;

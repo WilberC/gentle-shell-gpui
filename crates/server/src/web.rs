@@ -37,6 +37,7 @@
 //! - `GET /api/browse?machine=<id>&path=<path>`: the server's `folder`.
 //! - `GET /api/theme`: the host's active terminal theme as CSS-var roles, and
 //!   `app`, whether the host has the desktop app whose theme it is.
+//! - `GET /api/theme/image`: the picture behind that theme (`picture.rs`).
 //! - `GET /api/theme?machine=<id>`: the theme that machine's desktop app
 //!   wears now; 404 when it has none or doesn't answer.
 //! - `GET /api/machine-themes`: `{machines:[{id,name,theme}]}`, the other
@@ -1026,6 +1027,13 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
             session(stream, hub, &request, stop);
             return;
         }
+        ("GET", "/api/theme/image") => match crate::theme::picture() {
+            Some((kind, bytes)) => {
+                let _ = send(&mut stream, 200, kind, &bytes, true);
+                return;
+            }
+            None => Err((404, "the theme has no picture a phone can show".into())),
+        },
         ("POST", "/api/command") => command(hub, &request),
         ("POST", "/api/answer") => answer(hub, &request),
         ("GET", "/api/session-details") => session_details(hub, &request),
@@ -1067,6 +1075,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, hub: &Hub, auth: &Auth, stop: 
             | "/api/bot-delete"
             | "/api/bot-create"
             | "/api/theme"
+            | "/api/theme/image"
             | "/api/machine-themes"
             | "/api/themes"
             | "/api/agents",
@@ -1774,7 +1783,7 @@ fn send(
     };
     let head = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{cache}\
-         X-Frame-Options: DENY\r\nConnection: close\r\n\r\n",
+         X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;

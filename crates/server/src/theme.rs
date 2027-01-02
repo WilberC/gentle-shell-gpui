@@ -19,9 +19,38 @@ use gentle_core::theme::{
 
 use pi_rpc::remote::relay::THEME_NAME_LIMIT;
 
+use crate::picture::{self, Picture};
 use crate::scene::{self, Scene};
 
-type Theme = gentle_core::theme::Theme<Scene>;
+type Theme = gentle_core::theme::Theme<Backdrop>;
+
+/// What a phone draws behind the page.
+#[derive(Clone)]
+pub enum Backdrop {
+    Scene(Scene),
+    Picture(Picture),
+}
+
+impl Backdrop {
+    /// The background hook of `gentle_core::theme::parse_pi_theme`.
+    fn parse(
+        theme: &serde_json::Value,
+        dir: Option<&Path>,
+        resolve: &dyn Fn(&serde_json::Value) -> Option<u32>,
+    ) -> Option<Self> {
+        scene::parse(theme, dir, resolve)
+            .map(Self::Scene)
+            .or_else(|| picture::parse(theme, dir).map(Self::Picture))
+    }
+}
+
+/// The shipped scene `theme` draws, if any.
+fn scene_of(theme: &Theme) -> Option<&Scene> {
+    match &theme.background {
+        Some(Backdrop::Scene(scene)) => Some(scene),
+        _ => None,
+    }
+}
 
 /// The app's data folder, as `crates/app/src/shared/data_dir.rs` resolves it:
 /// `GENTLE_SHELL_GPUI_DATA_DIR` when set (an isolated copy beside the
@@ -55,7 +84,7 @@ fn read_theme_dir(dir: &Path, source: Source) -> Vec<Theme> {
         .filter(|path| is_theme_file(path, source))
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;
-            parse_pi_theme(&text, source, Some(&path), scene::parse)
+            parse_pi_theme(&text, source, Some(&path), Backdrop::parse)
         })
         .collect();
     themes.sort_by_key(|theme| theme.name.to_lowercase());
@@ -94,7 +123,7 @@ fn resolve(app_dir: Option<&Path>, agent: &Path, gentle_root: Option<&Path>) -> 
         embedded_gentle(),
         gentle,
         user.into_iter()
-            .chain(example_themes(scene::parse))
+            .chain(example_themes(Backdrop::parse))
             .chain(builtin_themes())
             .collect(),
     );
@@ -118,12 +147,25 @@ pub fn active() -> Theme {
 
 /// The active theme as the phone's base CSS-var roles: `name`, `light` (which
 /// way the client mixes) and the nine roles `app.css` consumes, as
-/// lowercase `#rrggbb`; its `scene` ([`Scene::data`]), if any; and `app`,
-/// whether this host has the app whose theme it is.
+/// lowercase `#rrggbb`; its `scene` ([`Scene::data`]) or `picture`
+/// ([`Picture::data`]), if any; and `app`, whether this host has the app whose
+/// theme it is.
 pub fn vars() -> serde_json::Value {
-    let mut vars = vars_of(&active());
+    let theme = active();
+    let mut vars = vars_of(&theme);
+    if let Some(Backdrop::Picture(picture)) = &theme.background {
+        vars["picture"] = picture.data();
+    }
     vars["app"] = app_settings(app_data_dir().as_deref()).is_some().into();
     vars
+}
+
+/// The picture behind the active theme: its type and bytes.
+pub fn picture() -> Option<(&'static str, Vec<u8>)> {
+    match active().background {
+        Some(Backdrop::Picture(picture)) => picture.read(),
+        _ => None,
+    }
 }
 
 /// The theme this machine's app wears, as [`presets`] gives one; `None`
@@ -165,13 +207,9 @@ pub fn presets() -> serde_json::Value {
         .filter_map(|name| embedded.iter().find(|theme| theme.name == *name))
         .map(vars_of)
         .collect();
-    let mut animated = example_themes(scene::parse);
-    animated.retain(|theme| {
-        theme
-            .background
-            .as_ref()
-            .is_some_and(|scene| !TOO_HEAVY.contains(&scene.name()))
-    });
+    let mut animated = example_themes(Backdrop::parse);
+    animated
+        .retain(|theme| scene_of(theme).is_some_and(|scene| !TOO_HEAVY.contains(&scene.name())));
     animated.sort_by_key(|theme| theme.name != FIRST);
     let animated: Vec<_> = animated.iter().map(vars_of).collect();
     serde_json::json!({ "themes": themes, "animated": animated })
@@ -196,7 +234,7 @@ fn vars_of(theme: &Theme) -> serde_json::Value {
             "error": hex(theme.danger),
         }
     });
-    if let Some(scene) = &theme.background {
+    if let Some(scene) = scene_of(theme) {
         vars["scene"] = scene.data();
         if TOO_HEAVY.contains(&scene.name()) {
             vars["scene"]["speed"] = 0.0.into(); // one still picture
